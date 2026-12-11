@@ -4,7 +4,7 @@ An AI-powered Web Application Firewall (WAF) that operates as a Layer 7 reverse 
 
 > **[Live Demo → https://aiwaf.netlify.app](https://aiwaf.netlify.app/)**
 
-> **[Full Technical Documentation →](DOCUMENTATION.md)**
+> **[Full Technical Documentation →](docs/Deflectra_Technical_Documentation.pdf)**
 
 **Anyone can create an account** and connect their own web applications for AI-powered WAF protection.
 
