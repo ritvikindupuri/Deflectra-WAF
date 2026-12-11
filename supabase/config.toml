@@ -13,7 +13,7 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.auto-generate-fields]
-verify_jwt = false
+verify_jwt = true
 
 [functions.weekly-summary]
-verify_jwt = false
+verify_jwt = true

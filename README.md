@@ -12,16 +12,16 @@ An AI-powered Web Application Firewall (WAF) that operates as a Layer 7 reverse 
 
 ## Key Features
 
-- **AI-Powered Threat Detection** — Google Gemini 3.1 Pro analyzes suspicious requests in real-time, classifying attack intent with adjustable paranoia levels (1–4)
-- **Regex Rule Engine** — Pre-built and custom regex patterns for SQLi, XSS, RCE, LFI, and path traversal with priority-based execution ordering
-- **Per-IP Rate Limiting** — Configurable request thresholds per endpoint with block, throttle, or challenge actions
+- **AI-Powered Threat Detection** — The proxy classifies suspicious requests with `google/gemini-3-flash-preview`. Paranoia level controls which severities are enforced (level 1 critical only, level 4 any AI finding)
+- **Regex Rule Engine** — Pre-built and custom regex patterns for SQLi, XSS, RCE, LFI, and path traversal. Patterns are tested against the path, extra query string, User-Agent, and body
+- **Per-IP Rate Limiting** — Fixed-window request counts per path. Crossing the limit returns the 403 block page. The counted address is the socket peer, not a client-supplied `X-Forwarded-For` value
 - **API Protection** — JWT token inspection, JSON schema validation, and per-endpoint rate limiting for REST APIs
 - **3D Threat Globe** — Real-time Mapbox GL visualization showing attack origins with animated arcs and country-level attribution via real IP geolocation
 - **Setup Wizard with Config Review** — Interactive 4-phase setup tracker with live crawl verification, side-by-side config diff, and safe test mode before activation
 - **Real IP Geolocation** — Verified geo data from ip-api.com with in-memory caching, rate limiting, and UI indicators for lookup status
 - **Auto-Configuration** — AI analyzes your application's tech stack and auto-generates tailored WAF rules, rate limits, and API endpoint protections
 - **Real-Time Dashboard** — Live threat logs, traffic analytics, block rate metrics, and top attack type breakdowns via Supabase Realtime
-- **Branded Block Pages** — Custom-styled block pages served to attackers with threat details and incident IDs
+- **Branded Block Pages** — Custom-styled 403 pages. Reason, rule, IP, path, and method are HTML-escaped before they are written into the page
 - **Email & Webhook Alerts** — Configurable notifications via Resend API and webhook integrations for Slack, Discord, or custom endpoints
 - **Multi-Site Management** — Protect multiple web applications from a single dashboard with per-site analytics
 
@@ -44,7 +44,7 @@ Deflectra's architecture is structured into **5 Security Zones** containing **10
 - **Zone 1: Untrusted**: Public Internet & Client Traffic (End Users, Web Browsers, Crawlers, or Attackers).
 - **Zone 2: Edge Ingress**: Serverless Edge Inspection Proxy (`waf-proxy` Supabase Edge Functions running on Deno / TypeScript).
 - **Zone 3: Control Plane**: Deflectra Management Plane (React SPA + Supabase PostgreSQL with Row-Level Security).
-- **Zone 4: AI & Telemetry**: Out-of-band external services (Google Gemini 3.1 Pro, ip-api.com, Resend API, Webhooks, Mapbox GL).
+- **Zone 4: AI & Telemetry**: Out-of-band external services (`google/gemini-3-flash-preview` on the proxy, `google/gemini-3.1-pro-preview` in `analyze-threat`, ip-api.com, Resend API, webhooks, Mapbox GL).
 - **Zone 5: Protected Origin**: Customer Application Backend (Web Applications, APIs, Internal Services, Databases).
 
 ---
@@ -53,19 +53,19 @@ Deflectra's architecture is structured into **5 Security Zones** containing **10
 
 1. **User / Attacker Client (Node 1)**: End users, browsers, crawlers, or attackers sending HTTP/HTTPS requests.
 2. **Cloudflare Worker (Optional - Node 2)**: Edge proxy / CDN that intercepts and routes ingress payload to Deflectra proxy.
-3. **waf-proxy Edge Function (Node 3)**: Serverless reverse proxy executing the 6-Stage Inspection Pipeline:
-   - **Stage 1: JWT Inspection**: Validates Authorization bearer tokens (`401 Unauthorized` on failure).
-   - **Stage 2: JSON Schema Validation**: Checks POST/PUT request body against defined schemas (`400 Bad Request` on failure).
-   - **Stage 3: Per-IP Rate Limiting**: Token bucket frequency check per window (`429 Too Many Requests` on breach).
-   - **Stage 4: Regex Rule Matching**: Prioritized regex matching for SQLi, XSS, RCE, LFI, and custom patterns (`403 Forbidden` on match).
-   - **Stage 5: AI Threat Classification**: Deep context analysis via Google Gemini 3.1 Pro with paranoia levels 1–4.
-   - **Stage 6: Decision Execution**: Forwards clean traffic to origin OR returns branded block page.
+3. **waf-proxy Edge Function (Node 3)**: Serverless reverse proxy executing the 6-Stage Inspection Pipeline. Block, challenge, schema, JWT, and rate-limit failures all return the same HTML block page with **403**. The proxy does not emit 401 or 429.
+   - **Stage 1: JWT Inspection**: When an API endpoint has JWT inspection on, the proxy verifies an HS256 signature with `WAF_JWT_SECRET` (falling back to `SUPABASE_JWT_SECRET`). A missing secret, a forged signature, `alg: none`, or an expired `exp` claim is blocked. Decoding the payload is not treated as proof.
+   - **Stage 2: JSON Schema Validation**: For endpoints with schema validation, POST/PUT/PATCH bodies must be JSON objects of at most 1MB. Failures return 403.
+   - **Stage 3: Per-IP Rate Limiting**: Fixed-window count of recent hits from the trusted client IP. The IP is the connection's peer address. `X-Forwarded-For` is ignored unless `TRUSTED_PROXY_HOPS` is greater than 0. A breach returns 403.
+   - **Stage 4: Regex Rule Matching**: Enabled rules run in priority order against the path, the query string (excluding `site_id` and `path`), the User-Agent, and the body. `block` returns 403. `challenge` returns 403 with `X-Deflectra-Action: challenged` and is not forwarded. `log` is recorded and forwarded.
+   - **Stage 5: AI Threat Classification**: `google/gemini-3-flash-preview` when no rule matched and AI detection is enabled. Paranoia 1 enforces critical findings only; 2 adds high; 3 adds medium; 4 enforces every AI threat. The dashboard **default action** (`block`, `challenge`, or `log`) is what the proxy applies. `log` forwards the request.
+   - **Stage 6: Decision Execution**: Clean requests are forwarded to the pinned origin host. `Authorization`, `Cookie`, and query parameters other than `site_id` and `path` are forwarded. Hop-by-hop headers (`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, and names listed in `Connection`) are dropped, along with `Host` and `Content-Length`. A path that would move the request to another host — including a value such as `@evil.example` concatenated onto the origin — is refused with the block page.
 4. **Supabase PostgreSQL Database (Node 4)**: RLS-enabled data store containing `protected_sites`, `waf_rules`, `rate_limit_rules`, `api_endpoints`, `threat_logs`, `waf_settings`, and `notifications`.
 5. **Real IP Geolocation Service (Node 5)**: IP-to-country, lat/long, and ISP attribution via `ip-api.com` with in-memory caching.
-6. **Google Gemini 3.1 Pro AI Engine (Node 6)**: Real-time threat intent classification, risk scoring, and auto-generated WAF rules.
-7. **Blocked Response (Node 7 / 8)**: Serves custom branded HTML block page containing threat details, incident ID, and timestamp (`403 / 429 / 401`).
+6. **AI Engine (Node 6)**: The proxy calls `google/gemini-3-flash-preview`. The separate `analyze-threat` function calls `google/gemini-3.1-pro-preview`. Auto-generated rules use the same gateway from `auto-generate-fields`, which requires a signed-in user.
+7. **Blocked Response (Node 7)**: Serves the branded HTML block page (403) with the reason, rule, IP, path, and method escaped. There is no incident ID on the page.
 8. **Supabase Realtime Engine (Node 8)**: WebSocket Pub/Sub bus pushing live threat events (`INSERT`) to the frontend console.
-9. **Notification Dispatcher (Node 9)**: Async email delivery via Resend API and webhook alerts to Slack, Discord, or SIEM endpoints.
+9. **Notification Dispatcher (Node 9)**: High and critical events can send email through the Resend API key stored in settings, and POST JSON to `webhook_url` when that URL is http(s) and not a private or metadata address.
 10. **Customer Protected Origin Server (Node 10)**: Application backend receiving verified, clean HTTP/HTTPS traffic.
 
 ---
@@ -77,9 +77,9 @@ Deflectra's architecture is structured into **5 Security Zones** containing **10
 - **Flow 3 (Query Active WAF & Site Rules)**: `waf-proxy` $\rightarrow$ Supabase PostgreSQL Database.
 - **Flow 4 (Return Active Rules & Config JSON)**: Supabase PostgreSQL $\rightarrow$ `waf-proxy`.
 - **Flow 5 (Resolve IP Geolocation)**: `waf-proxy` $\rightarrow$ Real IP Geolocation Service (`ip-api.com`).
-- **Flow 6 (Deep AI Threat Inspection)**: `waf-proxy` $\rightarrow$ Google Gemini 3.1 Pro AI Engine.
+- **Flow 6 (Deep AI Threat Inspection)**: `waf-proxy` $\rightarrow$ `google/gemini-3-flash-preview` through the AI gateway.
 - **Flow 7 (Out-of-Band High/Critical Alert)**: `waf-proxy` $\rightarrow$ Notification Dispatcher / Realtime Engine.
-- **Flow 8 (Blocked Response)**: `waf-proxy` $\rightarrow$ Attacker Client (Returns custom `403 / 429 / 401` Branded Block Page).
+- **Flow 8 (Blocked Response)**: `waf-proxy` $\rightarrow$ Attacker Client (403 branded block page).
 - **Flow 9 (Forward Clean Traffic)**: `waf-proxy` $\rightarrow$ Customer Protected Origin Server (HTTP/HTTPS Reverse Proxy).
 - **Flow 10 (Write Audit & Threat Logs)**: `waf-proxy` $\rightarrow$ Supabase PostgreSQL (`threat_logs` table insert).
 - **Flow 11 (Realtime Event Stream INSERT)**: Supabase PostgreSQL $\rightarrow$ Supabase Realtime Engine (WebSocket Bus).
@@ -94,8 +94,8 @@ Deflectra's architecture is structured into **5 Security Zones** containing **10
 3. `waf-proxy` loads active rules & configs from Supabase DB.
 4. WAF proxy executes 6-stage inspection pipeline (JWT, Schema, Rate Limit, Regex, AI, Decision).
 5. Geolocation & AI analysis return threat context & risk score.
-6. Clean traffic is forwarded to origin server; blocked traffic receives custom `403/429/401` response.
-7. All requests are audited & logged to Supabase DB.
+6. Clean traffic is forwarded to the origin. Blocked and challenged traffic receives 403 and is not forwarded. Log-only decisions are forwarded and recorded.
+7. Threats are written to `threat_logs`. Requests that do not match a rule, rate limit, or AI finding are not inserted there.
 8. Logs stream in real time to frontend dashboard and 3D Threat Globe via WebSockets.
 9. High/Critical threats trigger async email and webhook alerts.
 
@@ -122,7 +122,7 @@ Deflectra's architecture is structured into **5 Security Zones** containing **10
 | **Supabase Edge Functions** | Serverless WAF proxy and AI analysis |
 | **Supabase Auth** | User authentication and session management |
 | **Supabase Realtime** | Live threat log streaming via WebSocket |
-| **Google Gemini 3.1 Pro** | AI-powered threat classification |
+| **Gemini via Lovable AI gateway** | `google/gemini-3-flash-preview` in the proxy; `google/gemini-3.1-pro-preview` in `analyze-threat` |
 | **Cloudflare Workers** | Optional edge-level traffic interception |
 | **Resend API** | Email alert delivery |
 
@@ -169,14 +169,16 @@ There are two ways to access Deflectra:
 
 5. **Deploy Edge Functions:**
    ```bash
-   npx supabase functions deploy waf-proxy analyze-threat auto-setup-waf auto-generate-fields send-notification
+   npx supabase functions deploy waf-proxy analyze-threat auto-setup-waf auto-generate-fields send-notification weekly-summary
    ```
 
 6. **Set backend secrets:**
    ```bash
-   npx supabase secrets set LOVABLE_API_KEY=your-lovable-api-key
+   npx supabase secrets set LOVABLE_API_KEY=your-lovable-api-key WAF_JWT_SECRET=your-hs256-secret
    ```
-   The `LOVABLE_API_KEY` powers the AI threat analysis and auto-generation features.
+   `LOVABLE_API_KEY` powers AI threat analysis and auto-generation. `WAF_JWT_SECRET` is the HS256 key the proxy uses when an API endpoint has JWT inspection enabled. Without it, those endpoints fail closed and block the request.
+
+   `auto-generate-fields` requires a signed-in user's JWT (`verify_jwt` is on) and refuses crawl URLs that are not http(s) or that target private, loopback, or link-local addresses, including `169.254.169.254`. `auto-setup-waf` keeps its existing user check and applies the same URL guard before it crawls. `weekly-summary` sends mail only when `Authorization: Bearer` matches the service role key or `CRON_SECRET`. With the function's gateway JWT check enabled, that bearer has to be a valid project JWT, so use the service role key.
 
 7. **Start the development server:**
    ```bash
@@ -238,19 +240,19 @@ Only when you click **Activate Protection** are the rules saved to the database 
 1. Navigate to **Rate Limiting** in the sidebar
 2. Click **Generate with AI** to auto-create rate limits based on detected endpoints
 3. AI sets sensible defaults — for example, 5 requests/minute for login, 100 for general API endpoints
-4. To add a custom rule, click **Add Rule** and specify the path, max requests, window (seconds), and action
-5. Recommended starting points:
+4. To add a custom rule, click **Add Rule** and specify the path, max requests, and window (seconds). When the window is exceeded the proxy returns 403. It does not throttle or challenge from this screen's action field.
+5. Recommended starting points. A rule matches when the request path contains the rule path. `*` and `/` match every path. There is no glob.
    - `/login` → 5 requests / 60 seconds
    - `/register` → 3 requests / 60 seconds
-   - `/api/*` → 100 requests / 60 seconds
-   - Contact forms → 10 requests / 60 seconds
+   - `/api` → 100 requests / 60 seconds
+   - `/contact` → 10 requests / 60 seconds
 
 ### Step 7: Configure API Protection
 
 1. Navigate to **API Protection** in the sidebar
 2. Click **Generate with AI** to auto-discover and protect your API endpoints
 3. For each endpoint, configure:
-   - **JWT Inspection** — toggle on for any authenticated route
+   - **JWT Inspection** — toggle on for any authenticated route. The proxy checks an HS256 signature with `WAF_JWT_SECRET`; it does not accept a token it only decoded.
    - **Schema Validation** — toggle on for POST/PUT endpoints to validate request bodies
    - **Rate Limited** — toggle on to apply rate limiting to the endpoint
 4. To manually add an endpoint, click **Add Endpoint** and specify the path and HTTP method
@@ -259,14 +261,14 @@ Only when you click **Activate Protection** are the rules saved to the database 
 
 1. Navigate to **AI Detection** in the sidebar
 2. Toggle **AI Detection Enabled** to ON
-3. Set the **Paranoia Level** (1–4):
-   - Level 1 — low sensitivity, fewer false positives
-   - Level 2 — balanced (recommended for most applications)
-   - Level 3 — high sensitivity, may flag legitimate requests
-   - Level 4 — maximum paranoia, aggressive blocking
-4. Set the **Default Action** for detected threats (block, log, or challenge)
-5. Optionally enter an **Alert Email** to receive notifications when threats are blocked
-6. Optionally enter a **Webhook URL** to send alerts to Slack, Discord, or a custom endpoint
+3. Set the **Paranoia Level** (1–4). The proxy applies it to AI findings only. Regex rules keep their own action.
+   - Level 1 — enforce critical AI findings
+   - Level 2 — critical and high
+   - Level 3 — critical, high, and medium
+   - Level 4 — every AI finding, including low
+4. Set the **Default Action** for AI findings that meet the paranoia threshold: block (403, not forwarded), challenge (403, not forwarded), or log (forwarded and recorded)
+5. Optionally enter an **Alert Email**. High and critical events are mailed when a Resend API key is saved
+6. Optionally enter a **Webhook URL**. High and critical events POST JSON there when the URL is http(s) and not a private or metadata address
 
 ### Step 9: Route Traffic Through the WAF
 
@@ -289,11 +291,17 @@ const response = await fetch('https://your-backend.com/api/contact', {
 const WAF_PROXY = 'https://<project-url>/functions/v1/waf-proxy';
 const SITE_ID = 'your-site-id-from-deflectra';
 
-const response = await fetch(`${WAF_PROXY}?site_id=${SITE_ID}&path=/api/contact`, {
+const response = await fetch(`${WAF_PROXY}?site_id=${SITE_ID}&path=/api/contact&source=web`, {
   method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer <end-user-jwt>',
+  },
   body: JSON.stringify(data)
 });
 ```
+
+`Authorization`, `Cookie`, and query parameters other than `site_id` and `path` are forwarded to the origin. `source=web` in the example arrives at the origin as a query parameter. Hop-by-hop headers are not forwarded.
 
 **Option B — Cloudflare Worker (full traffic interception):**
 
@@ -304,7 +312,8 @@ const SITE_ID = 'your-site-id';
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    const wafUrl = `${WAF_PROXY}?site_id=${SITE_ID}&path=${url.pathname}`;
+    const path = url.pathname + url.search;
+    const wafUrl = `${WAF_PROXY}?site_id=${SITE_ID}&path=${encodeURIComponent(path)}`;
     return fetch(wafUrl, {
       method: request.method,
       headers: request.headers,
@@ -313,6 +322,8 @@ export default {
   }
 };
 ```
+
+The worker passes the original headers through, including `Authorization` and `Cookie`. The proxy still ignores a client-supplied `X-Forwarded-For` unless you set `TRUSTED_PROXY_HOPS`, and that setting is only appropriate when every connection to the proxy comes from a proxy that appends the real client address.
 
 ### Step 10: Monitor and Tune
 

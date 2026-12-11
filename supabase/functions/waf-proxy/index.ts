@@ -1,5 +1,19 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import {
+  applyWafSettings,
+  assertSafeFetchUrl,
+  buildBlockPage,
+  buildForwardHeaders,
+  buildUpstreamUrl,
+  escapeHtml,
+  inspectableQuery,
+  peerIpFromConnInfo,
+  resolveClientIp,
+  ruleMatches,
+  safeHeaderValue,
+  verifyJwtHs256,
+} from "../_shared/waf-security.ts";
 
 // ──────────────────────────────────────────────
 // GEO-IP CACHE & RATE LIMITING
@@ -84,101 +98,30 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
 };
 
-function buildBlockPage(reason: string, severity: string, rule: string, ip: string, path: string, method: string) {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Blocked by Deflectra WAF</title>
-  <style>
-    *{margin:0;padding:0;box-sizing:border-box}
-    body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0e1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;overflow:hidden}
-    .bg-grid{position:fixed;inset:0;background-image:linear-gradient(rgba(59,130,246,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(59,130,246,.04) 1px,transparent 1px);background-size:40px 40px}
-    .container{position:relative;z-index:1;text-align:center;max-width:520px;padding:2.5rem}
-    .shield{width:80px;height:80px;margin:0 auto 1.5rem;position:relative}
-    .shield svg{width:100%;height:100%;filter:drop-shadow(0 0 20px rgba(6,182,212,.4))}
-    .badge{display:inline-block;padding:.25rem .75rem;border-radius:999px;font-size:.7rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:1rem}
-    .badge.critical{background:rgba(239,68,68,.15);color:#f87171;border:1px solid rgba(239,68,68,.25)}
-    .badge.high{background:rgba(249,115,22,.15);color:#fb923c;border:1px solid rgba(249,115,22,.25)}
-    .badge.medium{background:rgba(234,179,8,.15);color:#facc15;border:1px solid rgba(234,179,8,.25)}
-    .badge.low{background:rgba(34,197,94,.15);color:#4ade80;border:1px solid rgba(34,197,94,.25)}
-    h1{font-size:1.5rem;font-weight:700;margin-bottom:.5rem;background:linear-gradient(135deg,#06b6d4,#3b82f6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
-    .subtitle{color:#94a3b8;font-size:.875rem;margin-bottom:2rem;line-height:1.6}
-    .details{background:rgba(30,41,59,.6);border:1px solid rgba(51,65,85,.5);border-radius:12px;padding:1.25rem;text-align:left;margin-bottom:2rem;backdrop-filter:blur(8px)}
-    .detail-row{display:flex;justify-content:space-between;padding:.4rem 0;border-bottom:1px solid rgba(51,65,85,.3)}
-    .detail-row:last-child{border-bottom:none}
-    .detail-label{color:#64748b;font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em}
-    .detail-value{color:#e2e8f0;font-size:.8rem;font-family:monospace}
-    .footer{color:#475569;font-size:.7rem;display:flex;align-items:center;justify-content:center;gap:.4rem}
-    .footer svg{width:14px;height:14px;opacity:.5}
-    .pulse{animation:pulse 2s ease-in-out infinite}
-    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.6}}
-  </style>
-</head>
-<body>
-  <div class="bg-grid"></div>
-  <div class="container">
-    <div class="shield">
-      <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M50 5L10 25V50C10 75 25 90 50 95C75 90 90 75 90 50V25L50 5Z" fill="url(#shieldGrad)" stroke="url(#strokeGrad)" stroke-width="2"/>
-        <path d="M40 50L47 57L62 42" stroke="#0a0e1a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" class="pulse"/>
-        <defs>
-          <linearGradient id="shieldGrad" x1="10" y1="5" x2="90" y2="95" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#06b6d4"/>
-            <stop offset="1" stop-color="#3b82f6"/>
-          </linearGradient>
-          <linearGradient id="strokeGrad" x1="10" y1="5" x2="90" y2="95" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#22d3ee"/>
-            <stop offset="1" stop-color="#60a5fa"/>
-          </linearGradient>
-        </defs>
-      </svg>
-    </div>
-    <span class="badge ${severity}">${severity.toUpperCase()} SEVERITY</span>
-    <h1>Request Blocked</h1>
-    <p class="subtitle">Deflectra WAF has detected a potential threat and blocked this request to protect the application.</p>
-    <div class="details">
-      <div class="detail-row"><span class="detail-label">Reason</span><span class="detail-value">${reason}</span></div>
-      <div class="detail-row"><span class="detail-label">Rule</span><span class="detail-value">${rule}</span></div>
-      <div class="detail-row"><span class="detail-label">Your IP</span><span class="detail-value">${ip}</span></div>
-      <div class="detail-row"><span class="detail-label">Path</span><span class="detail-value">${path}</span></div>
-      <div class="detail-row"><span class="detail-label">Method</span><span class="detail-value">${method}</span></div>
-    </div>
-    <div class="footer">
-      <svg viewBox="0 0 100 100" fill="none"><path d="M50 5L10 25V50C10 75 25 90 50 95C75 90 90 75 90 50V25L50 5Z" fill="#06b6d4"/></svg>
-      Protected by Deflectra WAF
-    </div>
-  </div>
-</body>
-</html>`;
-}
-
-function returnBlocked(reason: string, severity: string, rule: string, ip: string, path: string, method: string) {
+function returnBlocked(reason: string, severity: string, rule: string, ip: string, path: string, method: string, action: "blocked" | "challenged" = "blocked") {
   return new Response(buildBlockPage(reason, severity, rule, ip, path, method), {
     status: 403,
     headers: {
       ...corsHeaders,
       "Content-Type": "text/html; charset=utf-8",
-      "X-Deflectra-Action": "blocked",
-      "X-Deflectra-Rule": rule,
+      "X-Deflectra-Action": action,
+      "X-Deflectra-Rule": safeHeaderValue(rule),
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "Referrer-Policy": "no-referrer",
     },
   });
 }
 
-// Simple JWT decoder (no verification — just parse claims)
-function decodeJwt(token: string): any | null {
-  try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return payload;
-  } catch {
-    return null;
-  }
+async function resolveHost(hostname: string): Promise<string[]> {
+  const lookups = await Promise.all([
+    Deno.resolveDns(hostname, "A").catch(() => [] as string[]),
+    Deno.resolveDns(hostname, "AAAA").catch(() => [] as string[]),
+  ]);
+  return [...lookups[0], ...lookups[1]];
 }
 
-serve(async (req) => {
+serve(async (req, connInfo) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -206,8 +149,12 @@ serve(async (req) => {
       });
     }
 
-    const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-      || req.headers.get("cf-connecting-ip") || "unknown";
+    const trustedHops = Number(Deno.env.get("TRUSTED_PROXY_HOPS") ?? "0");
+    const clientIp = resolveClientIp({
+      peerIp: peerIpFromConnInfo(connInfo),
+      forwardedFor: req.headers.get("x-forwarded-for"),
+      trustedProxyHops: Number.isFinite(trustedHops) ? trustedHops : 0,
+    });
     const userAgent = req.headers.get("user-agent") || "unknown";
     const requestMethod = req.method;
     const requestBody = req.method !== "GET" && req.method !== "HEAD"
@@ -227,6 +174,7 @@ serve(async (req) => {
     }
 
     let blocked = false;
+    let challenged = false;
     let blockReason = "";
     let blockSeverity = "high";
     let blockRule = "";
@@ -263,24 +211,24 @@ serve(async (req) => {
     if (matchedEndpoint) {
       // ── JWT INSPECTION ──
       if (matchedEndpoint.jwt_inspection) {
+        const jwtSecret = Deno.env.get("WAF_JWT_SECRET") || Deno.env.get("SUPABASE_JWT_SECRET") || "";
+        const presented = /^Bearer\s+\S+/i.test(authHeader);
         const token = authHeader.replace(/^Bearer\s+/i, "");
-        if (!token || token === authHeader) {
-          // No Bearer token provided
+        if (!presented) {
           blocked = true;
           blockReason = "Missing or invalid JWT token";
           blockSeverity = "high";
           blockRule = "JWT Inspection";
         } else {
-          const claims = decodeJwt(token);
-          if (!claims) {
+          const verified = await verifyJwtHs256(token, jwtSecret);
+          if (!verified.ok) {
             blocked = true;
-            blockReason = "Malformed JWT token — could not decode";
-            blockSeverity = "high";
-            blockRule = "JWT Inspection";
-          } else if (claims.exp && claims.exp < Math.floor(Date.now() / 1000)) {
-            blocked = true;
-            blockReason = "Expired JWT token";
-            blockSeverity = "medium";
+            blockReason = verified.reason === "expired"
+              ? "Expired JWT token"
+              : verified.reason === "unverified"
+                ? "JWT signature could not be verified"
+                : "Invalid JWT signature";
+            blockSeverity = verified.reason === "expired" ? "medium" : "high";
             blockRule = "JWT Inspection";
           }
         }
@@ -390,14 +338,23 @@ serve(async (req) => {
         .eq("user_id", site.user_id).eq("enabled", true)
         .order("priority", { ascending: true });
 
-      const checkString = `${targetPath} ${requestBody}`;
+      const inspection = {
+        path: targetPath,
+        body: requestBody,
+        userAgent,
+        query: inspectableQuery(url.searchParams),
+      };
       for (const rule of (rules || [])) {
         try {
-          const regex = new RegExp(rule.pattern, "i");
-          if (regex.test(checkString)) {
+          if (ruleMatches(rule.pattern, inspection)) {
             matchedRule = rule;
             if (rule.rule_type === "block") {
               blocked = true;
+              blockReason = rule.name;
+              blockSeverity = rule.severity;
+              blockRule = rule.name;
+            } else if (rule.rule_type === "challenge") {
+              challenged = true;
               blockReason = rule.name;
               blockSeverity = rule.severity;
               blockRule = rule.name;
@@ -463,8 +420,19 @@ serve(async (req) => {
           const toolCall = aiResult.choices?.[0]?.message?.tool_calls?.[0];
           if (toolCall) {
             aiAnalysis = JSON.parse(toolCall.function.arguments);
-            if (aiAnalysis.is_threat && aiAnalysis.action === "blocked") {
+            const aiDecision = applyWafSettings({
+              paranoiaLevel: wafSettings?.paranoia_level,
+              defaultAction: wafSettings?.default_action,
+              webhookUrl: wafSettings?.webhook_url,
+              ai: { isThreat: !!aiAnalysis.is_threat, severity: aiAnalysis.severity },
+            });
+            if (aiDecision.action === "block") {
               blocked = true;
+              blockReason = aiAnalysis.reason;
+              blockSeverity = aiAnalysis.severity;
+              blockRule = "AI Detection";
+            } else if (aiDecision.action === "challenge") {
+              challenged = true;
               blockReason = aiAnalysis.reason;
               blockSeverity = aiAnalysis.severity;
               blockRule = "AI Detection";
@@ -489,8 +457,10 @@ serve(async (req) => {
         source_lng: geoData.lng,
         source_country: geoData.country,
         threat_type: blockRule || matchedRule?.category || aiAnalysis?.threat_type || "unknown",
-        severity: blockSeverity || matchedRule?.severity || aiAnalysis?.severity || "medium",
-        action_taken: blocked ? "blocked" : (aiAnalysis?.action || "logged"),
+        severity: (blocked || challenged)
+          ? (blockSeverity || "medium")
+          : (matchedRule?.severity || aiAnalysis?.severity || "medium"),
+        action_taken: blocked ? "blocked" : challenged ? "challenged" : "logged",
         request_path: targetPath,
         request_method: requestMethod,
         user_agent: userAgent,
@@ -516,23 +486,25 @@ serve(async (req) => {
       // ──────────────────────────────────────────────
       // 5b. EMAIL ALERT: Send via Resend for high/critical threats
       // ──────────────────────────────────────────────
-      const effectiveSeverity = blockSeverity || matchedRule?.severity || aiAnalysis?.severity || "medium";
+      const effectiveSeverity = (blocked || challenged)
+        ? (blockSeverity || "medium")
+        : (matchedRule?.severity || aiAnalysis?.severity || "medium");
       if (wafSettings?.resend_api_key && wafSettings?.alert_email && (effectiveSeverity === "critical" || effectiveSeverity === "high")) {
         try {
-          const threatType = blockRule || matchedRule?.category || aiAnalysis?.threat_type || "unknown";
+          const threatType = escapeHtml(String(blockRule || matchedRule?.category || aiAnalysis?.threat_type || "unknown"));
           const emailHtml = `
             <div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;padding:24px;">
               <div style="background:#0a0e1a;border-radius:12px;padding:24px;color:#e2e8f0;">
-                <h2 style="margin:0 0 8px;color:#06b6d4;">🛡️ Deflectra WAF — Threat Blocked</h2>
-                <p style="margin:0 0 16px;color:#94a3b8;font-size:14px;">A <strong style="color:${effectiveSeverity === 'critical' ? '#f87171' : '#fb923c'}">${effectiveSeverity.toUpperCase()}</strong> severity threat was detected and blocked.</p>
+                <h2 style="margin:0 0 8px;color:#06b6d4;">Deflectra WAF — Threat Blocked</h2>
+                <p style="margin:0 0 16px;color:#94a3b8;font-size:14px;">A <strong style="color:${effectiveSeverity === 'critical' ? '#f87171' : '#fb923c'}">${escapeHtml(effectiveSeverity.toUpperCase())}</strong> severity threat was detected and blocked.</p>
                 <table style="width:100%;border-collapse:collapse;font-size:13px;">
                   <tr><td style="padding:6px 0;color:#64748b;width:120px;">Threat Type</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${threatType}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Source IP</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${clientIp}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Country</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${geoData.country || "Unknown"}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Request</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${requestMethod} ${targetPath}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Action</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${blocked ? "BLOCKED" : "LOGGED"}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Reason</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${blockReason || "Pattern match"}</td></tr>
-                  <tr><td style="padding:6px 0;color:#64748b;">Site</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${site.name} (${site.url})</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Source IP</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${escapeHtml(clientIp)}</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Country</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${escapeHtml(geoData.country || "Unknown")}</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Request</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${escapeHtml(requestMethod)} ${escapeHtml(targetPath)}</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Action</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${blocked ? "BLOCKED" : challenged ? "CHALLENGED" : "LOGGED"}</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Reason</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${escapeHtml(blockReason || "Pattern match")}</td></tr>
+                  <tr><td style="padding:6px 0;color:#64748b;">Site</td><td style="padding:6px 0;color:#e2e8f0;font-family:monospace;">${escapeHtml(String(site.name))} (${escapeHtml(String(site.url))})</td></tr>
                 </table>
               </div>
               <p style="margin:16px 0 0;font-size:11px;color:#6b7280;text-align:center;">Deflectra — Adaptive Web Shield</p>
@@ -547,12 +519,45 @@ serve(async (req) => {
             body: JSON.stringify({
               from: "Deflectra WAF <onboarding@resend.dev>",
               to: [wafSettings.alert_email],
-              subject: `🛡️ [${effectiveSeverity.toUpperCase()}] ${threatType} blocked — ${clientIp}`,
+              subject: `[${effectiveSeverity.toUpperCase()}] threat blocked — ${clientIp}`,
               html: emailHtml,
             }),
           });
         } catch (emailErr) {
           console.error("Email alert failed:", emailErr);
+        }
+      }
+
+      const webhookDecision = applyWafSettings({
+        paranoiaLevel: wafSettings?.paranoia_level,
+        defaultAction: wafSettings?.default_action,
+        webhookUrl: wafSettings?.webhook_url,
+        ai: null,
+        threatSeverity: effectiveSeverity,
+      });
+      if (webhookDecision.webhookUrl) {
+        try {
+          const safeHook = await assertSafeFetchUrl(webhookDecision.webhookUrl, resolveHost);
+          if (safeHook.ok) {
+            await fetch(safeHook.url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              redirect: "manual",
+              signal: AbortSignal.timeout(3000),
+              body: JSON.stringify({
+                source: "deflectra",
+                severity: effectiveSeverity,
+                action: blocked ? "blocked" : challenged ? "challenged" : "logged",
+                reason: blockReason || matchedRule?.name || aiAnalysis?.reason || null,
+                ip: clientIp,
+                path: targetPath,
+                method: requestMethod,
+                site: site.name,
+              }),
+            });
+          }
+        } catch (webhookErr) {
+          console.error("Webhook alert failed:", webhookErr);
         }
       }
     }
@@ -561,20 +566,32 @@ serve(async (req) => {
     // 6. BLOCK or FORWARD
     // ──────────────────────────────────────────────
     if (blocked) {
-      return returnBlocked(blockReason, blockSeverity, blockRule, clientIp, targetPath, requestMethod);
+      return returnBlocked(blockReason, blockSeverity, blockRule, clientIp, targetPath, requestMethod, "blocked");
+    }
+    if (challenged) {
+      return returnBlocked(blockReason, blockSeverity, blockRule, clientIp, targetPath, requestMethod, "challenged");
     }
 
-    // Forward to origin
-    const originUrl = `${site.url}${targetPath}`;
+    const upstream = buildUpstreamUrl(site.url, targetPath, url.searchParams);
+    if (!upstream.ok) {
+      return returnBlocked(
+        "Upstream host is fixed and cannot be overridden",
+        "high",
+        "Upstream Host Lock",
+        clientIp,
+        targetPath,
+        requestMethod,
+      );
+    }
+
     try {
-      const originResponse = await fetch(originUrl, {
+      const forwardHeaders = buildForwardHeaders(req.headers, clientIp);
+      if (requestBody && !forwardHeaders.has("content-type")) {
+        forwardHeaders.set("content-type", req.headers.get("content-type") || "application/json");
+      }
+      const originResponse = await fetch(upstream.url, {
         method: requestMethod,
-        headers: {
-          "User-Agent": userAgent,
-          "X-Forwarded-For": clientIp,
-          "X-Deflectra-Verified": "true",
-          ...(requestBody ? { "Content-Type": req.headers.get("content-type") || "application/json" } : {}),
-        },
+        headers: forwardHeaders,
         ...(requestBody ? { body: requestBody } : {}),
       });
 
@@ -591,7 +608,7 @@ serve(async (req) => {
     } catch (fetchError) {
       return new Response(JSON.stringify({
         error: "Failed to reach origin server",
-        origin: originUrl,
+        origin: upstream.url,
         message: fetchError instanceof Error ? fetchError.message : "Unknown error",
       }), { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }

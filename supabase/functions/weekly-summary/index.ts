@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { authorizeServiceCaller, escapeHtml } from "../_shared/waf-security.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,6 +10,17 @@ const corsHeaders = {
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  const auth = authorizeServiceCaller(req.headers.get("Authorization"), {
+    serviceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
+    cronSecret: Deno.env.get("CRON_SECRET"),
+  });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ error: auth.error }), {
+      status: auth.status,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
 
   try {
@@ -76,11 +88,11 @@ serve(async (req) => {
         const weekEnd = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 
         const typeRows = topTypes.map(([type, count]) =>
-          `<tr><td style="padding:4px 12px 4px 0;color:#e2e8f0;font-family:monospace;font-size:13px;">${type}</td><td style="padding:4px 0;color:#94a3b8;font-size:13px;">${count} events</td></tr>`
-        ).join("") || '<tr><td style="padding:4px 0;color:#4ade80;font-size:13px;">No threats detected 🎉</td></tr>';
+          `<tr><td style="padding:4px 12px 4px 0;color:#e2e8f0;font-family:monospace;font-size:13px;">${escapeHtml(String(type))}</td><td style="padding:4px 0;color:#94a3b8;font-size:13px;">${count} events</td></tr>`
+        ).join("") || '<tr><td style="padding:4px 0;color:#4ade80;font-size:13px;">No threats detected</td></tr>';
 
         const ipRows = topIPs.map(([ip, count]) =>
-          `<tr><td style="padding:4px 12px 4px 0;color:#e2e8f0;font-family:monospace;font-size:13px;">${ip}</td><td style="padding:4px 0;color:#94a3b8;font-size:13px;">${count} attempts</td></tr>`
+          `<tr><td style="padding:4px 12px 4px 0;color:#e2e8f0;font-family:monospace;font-size:13px;">${escapeHtml(String(ip))}</td><td style="padding:4px 0;color:#94a3b8;font-size:13px;">${count} attempts</td></tr>`
         ).join("") || '<tr><td style="padding:4px 0;color:#94a3b8;font-size:13px;">None</td></tr>';
 
         const emailHtml = `

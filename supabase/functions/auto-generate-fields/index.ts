@@ -1,4 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { assertSafeFetchUrl, authorizeDashboardUser, UnsafeUrlError } from "../_shared/waf-security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -41,13 +43,7 @@ async function fetchSiteIntelligence(siteUrl: string): Promise<{
   };
 
   try {
-    const response = await fetch(siteUrl, {
-      headers: {
-        "User-Agent": "Deflectra-WAF-Crawler/1.0 (Security Analysis)",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      redirect: "follow",
-    });
+    const response = await fetchPublic(siteUrl);
 
     if (!response.ok) {
       console.warn(`[Site Crawler] HTTP ${response.status} for ${siteUrl}`);
@@ -153,15 +149,64 @@ async function fetchSiteIntelligence(siteUrl: string): Promise<{
 
     console.log(`[Site Crawler] Discovered: ${result.technologies.length} techs, ${result.apiEndpoints.length} endpoints`);
   } catch (error) {
+    if (error instanceof UnsafeUrlError) throw error;
     console.error(`[Site Crawler] Error fetching ${siteUrl}:`, error);
   }
 
   return result;
 }
 
+async function resolveHost(hostname: string): Promise<string[]> {
+  const lookups = await Promise.all([
+    Deno.resolveDns(hostname, "A").catch(() => [] as string[]),
+    Deno.resolveDns(hostname, "AAAA").catch(() => [] as string[]),
+  ]);
+  return [...lookups[0], ...lookups[1]];
+}
+
+async function fetchPublic(siteUrl: string): Promise<Response> {
+  let current = siteUrl;
+  for (let hop = 0; hop < 3; hop++) {
+    const safety = await assertSafeFetchUrl(current, resolveHost);
+    if (!safety.ok) throw new UnsafeUrlError();
+    const response = await fetch(safety.url, {
+      headers: {
+        "User-Agent": "Deflectra-WAF-Crawler/1.0 (Security Analysis)",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) throw new UnsafeUrlError();
+      current = new URL(location, safety.url).toString();
+      continue;
+    }
+    return response;
+  }
+  throw new UnsafeUrlError();
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const auth = await authorizeDashboardUser(req.headers.get("Authorization"), async (jwt) => {
+    if (!supabaseUrl || !anonKey) return null;
+    const client = createClient(supabaseUrl, anonKey);
+    const { data, error } = await client.auth.getUser(jwt);
+    if (error || !data.user?.id) return null;
+    return { id: data.user.id };
+  });
+  if (!auth.ok) {
+    return new Response(JSON.stringify({ error: auth.error }), {
+      status: auth.status,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
 
   try {
@@ -182,8 +227,16 @@ serve(async (req) => {
       });
     }
 
+    const safety = await assertSafeFetchUrl(site_url, resolveHost);
+    if (!safety.ok) {
+      return new Response(JSON.stringify({ error: "URL is not allowed" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // STEP 1: Actually fetch and analyze the target site
-    const siteIntelligence = await fetchSiteIntelligence(site_url);
+    const siteIntelligence = await fetchSiteIntelligence(safety.url.toString());
 
     // Build the system prompt based on context and field
     const systemPrompt = buildSystemPrompt(context, field);
@@ -242,6 +295,12 @@ serve(async (req) => {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (error) {
+    if (error instanceof UnsafeUrlError) {
+      return new Response(JSON.stringify({ error: "URL is not allowed" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     console.error("Error:", error);
     return new Response(JSON.stringify({ error: error.message || "Unknown error" }), {
       status: 500,
