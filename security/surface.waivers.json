@@ -1,0 +1,20 @@
+{
+  "waivers": [
+    {
+      "id": "E3",
+      "function": "waf-proxy",
+      "reason": "The proxy serves the body of a registered site URL, so site.url is the trust boundary. Webhook egress is guarded by assertSafeFetchUrl; the upstream request is not. Fix lands with the proxy SSRF work, not as a standalone config change.",
+      "owner": "ritvikindupuri",
+      "expires": "2027-03-13",
+      "ref": "https://github.com/ritvikindupuri/Deflectra-WAF/pull/5"
+    },
+    {
+      "id": "E4",
+      "function": "send-notification",
+      "reason": "Legacy relay accepts the Resend key, recipient, subject and HTML from the caller instead of using a server-side key and a server-built payload. Requires moving the key to function secrets, which breaks the current client call path.",
+      "owner": "ritvikindupuri",
+      "expires": "2027-03-13",
+      "ref": "https://github.com/ritvikindupuri/Deflectra-WAF/pull/18"
+    }
+  ]
+}
