@@ -1,0 +1,31 @@
+{
+  "generatedAt": "2026-12-13T00:00:00.000Z",
+  "note": "Low-severity wildcard CORS on functions that authenticate. Accepted at adoption. Fix or waive these; a new violation fails CI.",
+  "functions": [],
+  "violations": [
+    {
+      "id": "E5",
+      "function": "auto-generate-fields",
+      "severity": "low",
+      "title": "Wildcard CORS on a function that authenticates"
+    },
+    {
+      "id": "E5",
+      "function": "auto-setup-waf",
+      "severity": "low",
+      "title": "Wildcard CORS on a function that authenticates"
+    },
+    {
+      "id": "E5",
+      "function": "waf-proxy",
+      "severity": "low",
+      "title": "Wildcard CORS on a function that authenticates"
+    },
+    {
+      "id": "E5",
+      "function": "weekly-summary",
+      "severity": "low",
+      "title": "Wildcard CORS on a function that authenticates"
+    }
+  ]
+}
